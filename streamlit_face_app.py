@@ -35,47 +35,80 @@ if uploaded_image is not None:
     # Convert to OpenCV format
     img_cv = cv2.cvtColor(np.array(uploaded_image.convert('RGB')), cv2.COLOR_RGB2BGR)
 
-    # Load Haar cascade
-    cascade = cv2.data.haarcascades + 'haarcascade_frontalface_default.xml'
-    face_cascade = cv2.CascadeClassifier(cascade)
-    st.write("Cascade loaded (empty()):", face_cascade.empty())
-
-    gray = cv2.cvtColor(img_cv, cv2.COLOR_BGR2GRAY)
-
-    # Detect faces
-    faces = face_cascade.detectMultiScale(gray, scaleFactor=1.1, minNeighbors=5, minSize=(30,30))
-    st.write(f"Faces detected: {len(faces)}")
-
-    # Draw rectangles
+    # Choose detector
+    detector = st.selectbox("Face detector", ("MediaPipe (recommended)", "Haar Cascade"))
     img_out = img_cv.copy()
-    for (x, y, w, h) in faces:
-        cv2.rectangle(img_out, (x,y), (x+w, y+h), (0,255,0), 2)
+
+    if detector.startswith("MediaPipe"):
+        # Use MediaPipe Face Detection (handles multiple faces reliably)
+        try:
+            import mediapipe as mp
+            mp_face = mp.solutions.face_detection
+            mp_drawing = mp.solutions.drawing_utils
+
+            conf = st.slider("Detection confidence", 0.3, 0.95, 0.6)
+            # convert to RGB for mediapipe
+            img_rgb = cv2.cvtColor(img_cv, cv2.COLOR_BGR2RGB)
+            with mp_face.FaceDetection(model_selection=0, min_detection_confidence=conf) as detector_mp:
+                results = detector_mp.process(img_rgb)
+
+            faces = []
+            if results.detections:
+                h, w, _ = img_cv.shape
+                for det in results.detections:
+                    bbox = det.location_data.relative_bounding_box
+                    x1 = int(bbox.xmin * w)
+                    y1 = int(bbox.ymin * h)
+                    bw = int(bbox.width * w)
+                    bh = int(bbox.height * h)
+                    # clamp
+                    x1 = max(0, x1)
+                    y1 = max(0, y1)
+                    bw = max(1, bw)
+                    bh = max(1, bh)
+                    faces.append((x1, y1, bw, bh))
+                    # draw rectangle
+                    cv2.rectangle(img_out, (x1, y1), (x1 + bw, y1 + bh), (0, 255, 0), 2)
+            st.write(f"Faces detected: {len(faces)}")
+
+        except Exception as e:
+            st.error(f"MediaPipe not available or failed: {e}. Falling back to Haar.")
+            detector = "Haar Cascade"
+
+    if detector == "Haar Cascade":
+        # Load Haar cascade and tune parameters
+        cascade = cv2.data.haarcascades + 'haarcascade_frontalface_default.xml'
+        face_cascade = cv2.CascadeClassifier(cascade)
+        st.write("Cascade loaded (empty()):", face_cascade.empty())
+
+        gray = cv2.cvtColor(img_cv, cv2.COLOR_BGR2GRAY)
+        scale = st.slider("Haar scaleFactor", 1.01, 1.5, 1.08)
+        neighbors = st.slider("Haar minNeighbors", 1, 10, 3)
+        min_size = st.slider("Haar minSize (px)", 10, 200, 30)
+
+        faces = face_cascade.detectMultiScale(gray, scaleFactor=scale, minNeighbors=neighbors, minSize=(min_size, min_size))
+        st.write(f"Faces detected: {len(faces)}")
+        for (x, y, w, h) in faces:
+            cv2.rectangle(img_out, (x, y), (x + w, y + h), (0, 255, 0), 2)
 
     st.subheader("Processed image")
     st.image(cv2.cvtColor(img_out, cv2.COLOR_BGR2RGB), use_column_width=True)
 
+    # Extract faces thumbnails
     if len(faces) > 0:
         st.subheader("Extracted faces")
         cols = st.columns(min(len(faces), 6))
-        # load eye cascade (optional)
-        eye_cascade = cv2.CascadeClassifier(cv2.data.haarcascades + 'haarcascade_eye.xml')
         for i, (x, y, w, h) in enumerate(faces):
-            face = img_cv[y:y+h, x:x+w]
+            # ensure positive and within bounds
+            x1, y1 = max(0, x), max(0, y)
+            x2, y2 = min(img_cv.shape[1], x1 + w), min(img_cv.shape[0], y1 + h)
+            face = img_cv[y1:y2, x1:x2]
+            if face.size == 0:
+                continue
             face_rgb = cv2.cvtColor(face, cv2.COLOR_BGR2RGB)
             face_pil = Image.fromarray(face_rgb)
             with cols[i % len(cols)]:
                 st.image(face_pil, caption=f"face_{i+1}", use_column_width=True)
-
-            # detect eyes inside the face ROI and draw on the processed image
-            try:
-                roi_gray = gray[y:y+h, x:x+w]
-                roi_color = img_out[y:y+h, x:x+w]
-                eyes = eye_cascade.detectMultiScale(roi_gray, scaleFactor=1.1, minNeighbors=5)
-                for (ex, ey, ew, eh) in eyes:
-                    cv2.rectangle(roi_color, (ex, ey), (ex + ew, ey + eh), (255, 0, 0), 2)
-            except Exception:
-                # ignore eye detection errors
-                pass
     else:
         st.info("No faces found. Try a clearer, frontal photo or lower lighting.")
 
